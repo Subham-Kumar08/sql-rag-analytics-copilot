@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+import json
 import os
 import tempfile
 import uuid
@@ -40,14 +42,29 @@ with st.sidebar:
     custom_docs = None
     custom_table = None
 
+    history_dir = Path(tempfile.gettempdir()) / "sql_rag_uploads"
+    history_file = history_dir / "upload_history.json"
+
+    def _load_history() -> list[dict]:
+        if not history_file.exists():
+            return []
+        try:
+            items = json.loads(history_file.read_text())
+            return [h for h in items if Path(h["db_path"]).exists()]
+        except Exception:
+            return []
+
+    def _save_history(items: list[dict]) -> None:
+        history_dir.mkdir(parents=True, exist_ok=True)
+        history_file.write_text(json.dumps(items[:15], indent=2))
+
     if data_mode == "Upload Your Own CSV / Excel":
         uploaded = st.file_uploader("Upload a .csv or .xlsx file", type=["csv", "xlsx"])
         if uploaded is not None:
             file_sig = f"{uploaded.name}:{uploaded.size}"
             if st.session_state.get("upload_sig") != file_sig:
                 try:
-                    session_dir = Path(tempfile.gettempdir()) / "sql_rag_uploads"
-                    session_db = session_dir / f"{uuid.uuid4().hex}.duckdb"
+                    session_db = history_dir / f"{uuid.uuid4().hex}.duckdb"
                     tbl_name, uploaded_df = load_uploaded_file_to_duckdb(
                         uploaded.getvalue(), uploaded.name, session_db
                     )
@@ -58,14 +75,54 @@ with st.sidebar:
                     st.session_state["upload_cols"] = list(uploaded_df.columns)
                     st.session_state["upload_rows"] = len(uploaded_df)
                     st.session_state["upload_docs"] = build_docs_from_duckdb(session_db)
+
+                    hist = [h for h in _load_history() if h["filename"] != uploaded.name]
+                    hist.insert(
+                        0,
+                        {
+                            "filename": uploaded.name,
+                            "table_name": tbl_name,
+                            "rows": len(uploaded_df),
+                            "cols": list(uploaded_df.columns),
+                            "db_path": str(session_db),
+                            "uploaded_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                        },
+                    )
+                    _save_history(hist)
                 except Exception as exc:
                     st.error(f"Could not load uploaded file: {exc}")
 
-            if st.session_state.get("upload_sig") == file_sig:
-                active_db_path = Path(st.session_state["upload_db"])
-                custom_table = st.session_state["upload_table"]
-                custom_docs = st.session_state["upload_docs"]
-                st.success(f"Loaded `{custom_table}` ({st.session_state['upload_rows']:,} rows)")
+        if st.session_state.get("upload_db") and Path(st.session_state["upload_db"]).exists():
+            active_db_path = Path(st.session_state["upload_db"])
+            custom_table = st.session_state["upload_table"]
+            custom_docs = st.session_state["upload_docs"]
+            st.success(f"Loaded `{custom_table}` ({st.session_state['upload_rows']:,} rows)")
+
+        # Upload History section
+        history_items = _load_history()
+        with st.expander(f"📜 Upload History ({len(history_items)})", expanded=len(history_items) > 0):
+            if not history_items:
+                st.caption("No uploaded files yet.")
+            else:
+                for idx, item in enumerate(history_items):
+                    h_col1, h_col2 = st.columns([3, 1])
+                    h_col1.caption(f"**{item['filename']}**\n{item['rows']:,} rows • {item['uploaded_at']}")
+                    if h_col2.button("Open", key=f"hist_open_{idx}"):
+                        db_p = Path(item["db_path"])
+                        con_h = duckdb.connect(str(db_p), read_only=True)
+                        prev_df = con_h.execute(f"SELECT * FROM {item['table_name']} LIMIT 5").fetchdf()
+                        con_h.close()
+                        st.session_state["upload_sig"] = f"hist:{item['db_path']}"
+                        st.session_state["upload_db"] = item["db_path"]
+                        st.session_state["upload_table"] = item["table_name"]
+                        st.session_state["upload_preview"] = prev_df
+                        st.session_state["upload_cols"] = item["cols"]
+                        st.session_state["upload_rows"] = item["rows"]
+                        st.session_state["upload_docs"] = build_docs_from_duckdb(db_p)
+                        st.rerun()
+                if st.button("Clear History", key="clear_sql_hist"):
+                    _save_history([])
+                    st.rerun()
 
     st.divider()
     st.header("2. AI Configuration")
