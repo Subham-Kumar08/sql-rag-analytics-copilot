@@ -68,3 +68,15 @@ def test_custom_csv_upload_dynamic_rag_and_query(tmp_path):
     assert res.df is not None
     assert len(res.df) == 2
 
+
+def test_custom_xlsx_upload(tmp_path):
+    import io
+    import pandas as pd
+
+    buf = io.BytesIO()
+    pd.DataFrame({"Category": ["A", "B"], "Revenue": [100.0, 250.0]}).to_excel(buf, index=False, engine="openpyxl")
+    custom_db = tmp_path / "excel.duckdb"
+    tbl, df = load_uploaded_file_to_duckdb(buf.getvalue(), "Report (1).xlsx", custom_db)
+    assert tbl == "report_1"
+    assert len(df) == 2
+

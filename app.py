@@ -45,23 +45,27 @@ with st.sidebar:
         if uploaded is not None:
             file_sig = f"{uploaded.name}:{uploaded.size}"
             if st.session_state.get("upload_sig") != file_sig:
-                session_dir = Path(tempfile.gettempdir()) / "sql_rag_uploads"
-                session_db = session_dir / f"{uuid.uuid4().hex}.duckdb"
-                tbl_name, uploaded_df = load_uploaded_file_to_duckdb(
-                    uploaded.getvalue(), uploaded.name, session_db
-                )
-                st.session_state["upload_sig"] = file_sig
-                st.session_state["upload_db"] = str(session_db)
-                st.session_state["upload_table"] = tbl_name
-                st.session_state["upload_preview"] = uploaded_df.head(5)
-                st.session_state["upload_cols"] = list(uploaded_df.columns)
-                st.session_state["upload_rows"] = len(uploaded_df)
-                st.session_state["upload_docs"] = build_docs_from_duckdb(session_db)
+                try:
+                    session_dir = Path(tempfile.gettempdir()) / "sql_rag_uploads"
+                    session_db = session_dir / f"{uuid.uuid4().hex}.duckdb"
+                    tbl_name, uploaded_df = load_uploaded_file_to_duckdb(
+                        uploaded.getvalue(), uploaded.name, session_db
+                    )
+                    st.session_state["upload_sig"] = file_sig
+                    st.session_state["upload_db"] = str(session_db)
+                    st.session_state["upload_table"] = tbl_name
+                    st.session_state["upload_preview"] = uploaded_df.head(5)
+                    st.session_state["upload_cols"] = list(uploaded_df.columns)
+                    st.session_state["upload_rows"] = len(uploaded_df)
+                    st.session_state["upload_docs"] = build_docs_from_duckdb(session_db)
+                except Exception as exc:
+                    st.error(f"Could not load uploaded file: {exc}")
 
-            active_db_path = Path(st.session_state["upload_db"])
-            custom_table = st.session_state["upload_table"]
-            custom_docs = st.session_state["upload_docs"]
-            st.success(f"Loaded `{custom_table}` ({st.session_state['upload_rows']:,} rows)")
+            if st.session_state.get("upload_sig") == file_sig:
+                active_db_path = Path(st.session_state["upload_db"])
+                custom_table = st.session_state["upload_table"]
+                custom_docs = st.session_state["upload_docs"]
+                st.success(f"Loaded `{custom_table}` ({st.session_state['upload_rows']:,} rows)")
 
     st.divider()
     st.header("2. AI Configuration")

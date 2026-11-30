@@ -155,12 +155,16 @@ def load_uploaded_file_to_duckdb(
     """Parse an uploaded CSV or Excel file, sanitize column names, and load into DuckDB."""
     suffix = Path(filename).suffix.lower()
     if suffix == ".csv":
-        df = pd.read_csv(io.BytesIO(file_bytes))
+        try:
+            df = pd.read_csv(io.BytesIO(file_bytes))
+        except UnicodeDecodeError:
+            df = pd.read_csv(io.BytesIO(file_bytes), encoding="latin1")
     elif suffix in (".xlsx", ".xls"):
         df = pd.read_excel(io.BytesIO(file_bytes), engine="openpyxl")
     else:
         raise ValueError(f"Unsupported file type '{suffix}'. Please upload a .csv or .xlsx file.")
 
+    df = df.dropna(how="all")
     if df.empty:
         raise ValueError("Uploaded file contains 0 rows.")
 
