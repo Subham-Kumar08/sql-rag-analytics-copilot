@@ -27,6 +27,8 @@ def test_clean_sql_strips_markdown():
         "UPDATE products SET avg_unit_price = 0;",
         "SELECT * FROM orders; DROP TABLE orders;",
         "ATTACH 'evil.db' AS evil;",
+        "SELECT * FROM read_csv('/etc/passwd');",
+        "SELECT * FROM read_text('.env');",
         "",
     ],
 )
@@ -39,6 +41,14 @@ def test_validate_sql_allows_select_and_cte():
     ok1, _ = validate_sql("SELECT COUNT(*) FROM orders;")
     ok2, _ = validate_sql("WITH cte AS (SELECT * FROM orders) SELECT COUNT(*) FROM cte;")
     assert ok1 and ok2
+
+
+def test_execute_safe_sql_cannot_read_local_files(tmp_path):
+    secret = tmp_path / "secret.csv"
+    secret.write_text("api_key\nabc123\n")
+    ok, df, _ = execute_safe_sql(f"SELECT * FROM '{secret.as_posix()}';", DB_PATH)
+    assert not ok
+    assert df is None
 
 
 def test_execute_safe_sql_returns_dataframe():

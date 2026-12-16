@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 from datetime import datetime
-import json
 import os
 import tempfile
 import uuid
 from pathlib import Path
-import duckdb
 import plotly.express as px
 import streamlit as st
 from dotenv import load_dotenv
@@ -16,6 +14,7 @@ from dotenv import load_dotenv
 from src.copilot import SQLRAGCopilot
 from src.data_pipeline import DB_PATH, build_retail_warehouse, load_uploaded_file_to_duckdb
 from src.rag_retriever import build_docs_from_duckdb
+from src.sql_validator import connect_read_only
 
 load_dotenv()
 
@@ -56,20 +55,14 @@ with st.sidebar:
     custom_table = None
 
     history_dir = Path(tempfile.gettempdir()) / "sql_rag_uploads"
-    history_file = history_dir / "upload_history.json"
 
+    # Upload history lives in this visitor's own session, so visitors never see each other's files.
     def _load_history() -> list[dict]:
-        if not history_file.exists():
-            return []
-        try:
-            items = json.loads(history_file.read_text())
-            return [h for h in items if Path(h["db_path"]).exists()]
-        except Exception:
-            return []
+        items = st.session_state.get("sql_upload_history", [])
+        return [h for h in items if Path(h["db_path"]).exists()]
 
     def _save_history(items: list[dict]) -> None:
-        history_dir.mkdir(parents=True, exist_ok=True)
-        history_file.write_text(json.dumps(items[:15], indent=2))
+        st.session_state["sql_upload_history"] = items[:15]
 
     if data_mode == "Upload Your Own CSV / Excel":
         uploaded = st.file_uploader("Drop a .csv or .xlsx file here", type=["csv", "xlsx"])
@@ -121,7 +114,7 @@ with st.sidebar:
                     h_col1.caption(f"**{item['filename']}**\n{item['rows']:,} rows • {item['uploaded_at']}")
                     if h_col2.button("Open", key=f"hist_open_{idx}"):
                         db_p = Path(item["db_path"])
-                        con_h = duckdb.connect(str(db_p), read_only=True)
+                        con_h = connect_read_only(db_p)
                         prev_df = con_h.execute(f"SELECT * FROM {item['table_name']} LIMIT 5").fetchdf()
                         con_h.close()
                         st.session_state["upload_sig"] = f"hist:{item['db_path']}"
@@ -159,7 +152,7 @@ if data_mode == "Upload Your Own CSV / Excel" and custom_table is None:
     st.stop()
 
 # Instant Dataset Overview KPI Cards so users immediately understand the data
-con = duckdb.connect(str(active_db_path), read_only=True)
+con = connect_read_only(active_db_path)
 if custom_table is None:
     stats_row = con.execute(
         """
