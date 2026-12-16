@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,8 +12,7 @@ import pandas as pd
 
 from src.data_pipeline import DB_PATH
 from src.rag_retriever import KnowledgeDoc, RAGRetriever
-from src.sql_validator import clean_sql, execute_safe_sql
-import duckdb
+from src.sql_validator import clean_sql, connect_read_only, execute_safe_sql
 
 
 @dataclass
@@ -49,6 +49,15 @@ OFFLINE_TEMPLATES = [
         "GROUP BY 1 ORDER BY net_revenue DESC LIMIT 10;",
     ),
     (
+        ("outside uk", "outside the uk", "excluding uk", "non-uk", "international", "outside"),
+        "SELECT o.country, "
+        "ROUND(SUM(oi.line_revenue), 2) AS net_revenue, "
+        "COUNT(DISTINCT o.invoice_no) AS total_orders "
+        "FROM orders o JOIN order_items oi ON o.invoice_no = oi.invoice_no "
+        "WHERE o.is_cancelled = FALSE AND o.country <> 'United Kingdom' "
+        "GROUP BY 1 ORDER BY net_revenue DESC LIMIT 10;",
+    ),
+    (
         ("cancel", "cancelled", "cancellation", "return"),
         "SELECT o.country, "
         "COUNT(DISTINCT o.invoice_no) AS total_orders, "
@@ -57,7 +66,7 @@ OFFLINE_TEMPLATES = [
         "ROUND(ABS(SUM(CASE WHEN o.is_cancelled THEN oi.line_revenue ELSE 0 END)), 2) AS cancelled_value_gbp "
         "FROM orders o JOIN order_items oi ON o.invoice_no = oi.invoice_no "
         "GROUP BY 1 HAVING COUNT(DISTINCT o.invoice_no) >= 20 "
-        "ORDER BY cancel_rate_pct DESC LIMIT 10;",
+        "ORDER BY cancel_rate_pct DESC, o.country LIMIT 10;",
     ),
     (
         ("product", "sku", "selling", "item"),
@@ -82,7 +91,7 @@ OFFLINE_TEMPLATES = [
         "ROUND(AVG(ltv), 2) AS avg_ltv_gbp FROM cust_orders;",
     ),
     (
-        ("top customer", "vip", "highest spending", "biggest customer"),
+        ("top customer", "vip", "highest spending", "top spending", "spending", "biggest customer"),
         "SELECT o.customer_id, c.country, "
         "COUNT(DISTINCT o.invoice_no) AS total_orders, "
         "ROUND(SUM(oi.line_revenue), 2) AS total_spend_gbp "
@@ -110,7 +119,7 @@ OFFLINE_TEMPLATES = [
         "GROUP BY 1 ORDER BY 1;",
     ),
     (
-        ("aov", "average order", "basket"),
+        ("aov", "average order", "basket", "total net revenue", "completed"),
         "SELECT ROUND(SUM(oi.line_revenue), 2) AS total_net_revenue_gbp, "
         "COUNT(DISTINCT o.invoice_no) AS completed_orders, "
         "ROUND(SUM(oi.line_revenue) / NULLIF(COUNT(DISTINCT o.invoice_no), 0), 2) AS overall_aov_gbp "
@@ -166,16 +175,27 @@ class SQLRAGCopilot:
         best_sql = OFFLINE_TEMPLATES[0][1]
         best_hits = 0
         for keywords, sql in OFFLINE_TEMPLATES:
-            hits = sum(1 for kw in keywords if kw in q)
+            # Multi-word phrases ("outside uk", "total net revenue") are more specific than
+            # single words, so they count once per word.
+            hits = sum(len(kw.split()) for kw in keywords if kw in q)
             if hits > best_hits:
                 best_hits = hits
                 best_sql = sql
+
+        # Respect a year in the question (e.g. "across 2011") for date-based templates.
+        year = re.search(r"\b(20\d{2})\b", q)
+        if year and "o.invoice_date" in best_sql and "WHERE o.is_cancelled = FALSE" in best_sql:
+            best_sql = best_sql.replace(
+                "WHERE o.is_cancelled = FALSE",
+                f"WHERE o.is_cancelled = FALSE AND EXTRACT(YEAR FROM o.invoice_date) = {year.group(1)}",
+                1,
+            )
         return best_sql
 
     def _generate_sql_custom_offline(self, question: str, table: str) -> str:
         """Smart offline SQL builder for user-uploaded tables using schema introspection."""
         q = question.lower()
-        con = duckdb.connect(str(self.db_path), read_only=True)
+        con = connect_read_only(self.db_path)
         desc = con.execute(f"DESCRIBE {table}").fetchall()
         con.close()
 

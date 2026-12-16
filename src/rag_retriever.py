@@ -5,10 +5,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List
-import duckdb
 import numpy as np
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
+
+from src.sql_validator import connect_read_only
 
 
 @dataclass
@@ -56,7 +57,7 @@ KNOWLEDGE_BASE: List[KnowledgeDoc] = [
     KnowledgeDoc(
         doc_id="schema_order_items",
         doc_type="schema",
-        title="Table: order_items (524K+ line items)",
+        title="Table: order_items (534K+ line items)",
         content=(
             "Table `order_items` columns: "
             "order_item_id (BIGINT, PK), invoice_no (VARCHAR, FK -> orders.invoice_no), "
@@ -185,7 +186,7 @@ class RAGRetriever:
 
 def build_docs_from_duckdb(db_path: Path) -> List[KnowledgeDoc]:
     """Dynamically inspect any DuckDB database to build RAG schema, sample-value, and SQL docs."""
-    con = duckdb.connect(str(db_path), read_only=True)
+    con = connect_read_only(db_path)
     tables = [row[0] for row in con.execute("SHOW TABLES").fetchall()]
     docs: List[KnowledgeDoc] = []
 
